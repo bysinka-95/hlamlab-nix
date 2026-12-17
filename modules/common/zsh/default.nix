@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 
 {
   # Set Zsh as the global system default shell
@@ -46,7 +46,7 @@
         "colored-man-pages" # Adds readable ANSI syntax colors to manual pages
         "extract" # Universal unarchiver shortcut (extracts any extension type)
       ];
-      theme = ""; # Left blank so Powerlevel10k takes full priority
+      theme = ""; # Starship draws the prompt
     };
 
     # Global Shell Aliases
@@ -79,11 +79,6 @@
 
       # Skip the Zsh new user configuration wizard
       zsh-newuser-install() { : }
-
-      # Enable Powerlevel10k instant prompt. Should stay close to the top of shell init.
-      if [[ -r "''${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-''${(%):-%n}.zsh" ]]; then
-        source "''${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-''${(%):-%n}.zsh"
-      fi
     '';
 
     interactiveShellInit = ''
@@ -98,16 +93,40 @@
       export FZF_CTRL_T_OPTS="--preview 'bat --color=always --line-range :50 {}'"
     '';
 
-    # Deterministic P10k theme hooks
-    promptInit = ''
-      # Disable the p10k configuration wizard to prevent unwanted interactive prompts
-      export POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true
+    # The NixOS default prompt; Starship replaces it.
+    promptInit = "";
+  };
 
-      # Source your local p10k styling profile configuration
-      source ${./p10k/p10k.zsh}
+  # Two-line prompt in the style of the Powerlevel10k "lean" theme: colored
+  # text, no background. Icons need a Nerd Font in the terminal.
+  programs.starship = {
+    enable = true;
+    presets = [ "nerd-font-symbols" ];
+    settings = {
+      add_newline = true;
+      format = lib.concatStrings [
+        "[╭─](fg:242) $os$directory$git_branch$git_status"
+        "$fill"
+        "$status$cmd_duration$jobs$direnv$nix_shell$username$hostname$time"
+        "$line_break[╰─](fg:242)$character"
+      ];
 
-      # Source the underlying powerlevel10k framework theme binary
-      source ${pkgs.zsh-powerlevel10k}/share/zsh-powerlevel10k/powerlevel10k.zsh-theme
-    '';
+      fill = { symbol = "·"; style = "fg:242"; };
+      os = { disabled = false; style = "bold white"; format = "[$symbol]($style) "; };
+      directory = { style = "bold blue"; format = "[$path]($style)[$read_only]($read_only_style) "; };
+      git_branch = { style = "bold green"; format = "[$symbol$branch]($style) "; };
+      git_status = { style = "bold yellow"; format = "([$all_status$ahead_behind]($style) )"; };
+
+      # Shown only after a failed command.
+      status = { disabled = false; symbol = "✘ "; format = " [$symbol$status]($style)"; };
+      cmd_duration = { style = "yellow"; format = " [⏱ $duration]($style)"; };
+      jobs.format = " [$symbol$number]($style)";
+      direnv = { disabled = false; format = " [$symbol$loaded]($style)"; };
+      nix_shell.format = " [$symbol$state]($style)";
+      username.format = " [$user]($style)";
+      hostname.format = "[@$hostname]($style)";
+      time = { disabled = false; style = "fg:244"; format = " [$time]($style)"; };
+      character = { success_symbol = " [❯](bold green)"; error_symbol = " [❯](bold red)"; };
+    };
   };
 }
