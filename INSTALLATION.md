@@ -112,6 +112,7 @@ cloudflare:
 
 crowdsec:
   bouncer-key: "placeholder" # Traefik bouncer's key for the CrowdSec LAPI
+  gotify-token: "placeholder" # token of the CrowdSec app in Gotify, set it after the install
 
 authelia:
   jwt-secret: "placeholder"
@@ -153,6 +154,7 @@ grafana:
   oidc-client-secret: "placeholder" # Authelia stores only its digest (authelia.grafana-oidc-digest)
   admin-password: "placeholder"     # break-glass local admin (login form disabled)
   secret-key: "placeholder"         # Grafana DB encryption key, keep it stable
+  gotify-token: "placeholder"       # token of the Grafana app in Gotify, set it after the install
 
 gotify:
   oidc-client-secret: "placeholder" # Authelia stores only its digest (authelia.gotify-oidc-digest)
@@ -376,17 +378,30 @@ In Gotify at `https://gotify.<domain>`, select **Authelia** to log in. Members o
 Gotify admins. The local user `admin` with `gotify-admin-password` is for break-glass. The Gotify
 Android app logs in with a Gotify user and keeps a client token.
 
-Gatus sends its alerts to Gotify. Messages go to the user that owns the app, so create the app with
-your own user:
+Three services send alerts to Gotify:
 
-1. In Gotify, open **Apps**, then **Create Application**. Use the name `Gatus`.
-2. Store its token. The command does not show the token:
+- Gatus: a service does not answer.
+- Grafana: a metric is out of range (disk, memory, CPU, ZFS pool, failed unit, tunnel).
+- CrowdSec: it bans an address.
+
+Messages go to the user that owns the app, so create the apps with your own user:
+
+1. In Gotify, open **Apps**, then **Create Application**. Make three apps: `Gatus`, `Grafana` and
+   `CrowdSec`.
+2. Store each token. The commands do not show the token. Paste the token, then push Enter:
 
 ```bash
 read -rs t; printf 'GOTIFY_TOKEN=%s' "$t" | nix run nixpkgs#jq -- -R . | nix run nixpkgs#sops -- set --value-stdin modules/secrets/secrets.yaml '["gatus"]["env"]'; unset t
+read -rs t; printf '%s' "$t" | nix run nixpkgs#jq -- -R . | nix run nixpkgs#sops -- set --value-stdin modules/secrets/secrets.yaml '["grafana"]["gotify-token"]'; unset t
+read -rs t; printf '%s' "$t" | nix run nixpkgs#jq -- -R . | nix run nixpkgs#sops -- set --value-stdin modules/secrets/secrets.yaml '["crowdsec"]["gotify-token"]'; unset t
 ```
 
 3. Deploy. The status page is `https://status.<domain>` (Authelia, group `admins`).
+4. On the server, send a test ban message:
+
+```bash
+sudo sh -c 'set -a; . /run/secrets/rendered/crowdsec-gotify.env; exec setpriv --reuid=crowdsec --regid=crowdsec --init-groups cscli notifications test gotify'
+```
 
 ---
 

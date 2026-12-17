@@ -1,6 +1,126 @@
-{ config, ... }:
+{ config, lib, ... }:
 let
   svc = config.hlamlab.services;
+
+  # One Grafana-managed alert rule: the Prometheus query gives a value per
+  # series, and the rule fires for each series where `value <op> limit`.
+  rule = { uid, title, expr, op, limit, for ? "5m", summary }: {
+    inherit uid title for;
+    condition = "B";
+    data = [
+      {
+        refId = "A";
+        datasourceUid = "prometheus";
+        relativeTimeRange = { from = 600; to = 0; };
+        model = { refId = "A"; inherit expr; instant = true; };
+      }
+      {
+        refId = "B";
+        datasourceUid = "__expr__";
+        model = {
+          refId = "B";
+          type = "threshold";
+          expression = "A";
+          conditions = [{ evaluator = { type = op; params = [ limit ]; }; }];
+        };
+      }
+    ];
+    # A series that stops is not a failure: `up` catches a lost target.
+    noDataState = "OK";
+    execErrState = "Error";
+    annotations.summary = summary;
+  };
+
+  # Containers that Gatus checks (see gatus.nix): their own node exporter
+  # going down would only repeat the Gatus alert.
+  gatusChecked = lib.attrNames (lib.filterAttrs
+    (name: s: s.enable && s.traefik.enable && name != "gatus") svc);
+
+  rules = [
+    (rule {
+      # Gatus already checks each web service through Traefik. This covers
+      # the rest: exporters, CrowdSec, cloudflared, Prometheus, Loki, Gatus.
+      uid = "target-down";
+      title = "Target down";
+      expr = ''up{instance!~"${lib.concatStringsSep "|" gatusChecked}"}'';
+      op = "lt";
+      limit = 1;
+      summary = "Prometheus cannot scrape {{ $labels.job }}/{{ $labels.instance }}.";
+    })
+    (rule {
+      # Gatus checks from the inside, so it does not see the tunnel.
+      uid = "tunnel-down";
+      title = "Cloudflare tunnel down";
+      expr = "cloudflared_tunnel_ha_connections";
+      op = "lt";
+      limit = 1;
+      summary = "cloudflared has no connection to Cloudflare. The sites are not reachable from the internet.";
+    })
+    (rule {
+      uid = "host-cpu";
+      title = "Host CPU high";
+      expr = ''1 - avg(rate(node_cpu_seconds_total{job="node",mode="idle"}[5m]))'';
+      op = "gt";
+      limit = 0.85;
+      for = "10m";
+      summary = "CPU is {{ humanizePercentage $values.A.Value }} busy. See the cAdvisor dashboard for the container.";
+    })
+    (rule {
+      uid = "disk-full";
+      title = "Disk almost full";
+      expr = ''node_filesystem_avail_bytes{job="node",fstype!~"ramfs|tmpfs"} / node_filesystem_size_bytes'';
+      op = "lt";
+      limit = 0.1;
+      for = "15m";
+      summary = "{{ $labels.mountpoint }} has {{ humanizePercentage $values.A.Value }} free.";
+    })
+    (rule {
+      uid = "zpool-unhealthy";
+      title = "ZFS pool not online";
+      expr = ''node_zfs_zpool_state{state="online"}'';
+      op = "lt";
+      limit = 1;
+      for = "1m";
+      summary = "Pool {{ $labels.zpool }} is not online. Run `zpool status`.";
+    })
+    (rule {
+      uid = "host-memory";
+      title = "Host memory low";
+      expr = "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes";
+      op = "lt";
+      limit = 0.1;
+      for = "10m";
+      summary = "{{ humanizePercentage $values.A.Value }} of host memory is available.";
+    })
+    (rule {
+      uid = "container-memory";
+      title = "Container near its memory limit";
+      expr = ''container_memory_working_set_bytes{id=~"/machine.slice/container@.*"} / (container_spec_memory_limit_bytes > 0)'';
+      op = "gt";
+      limit = 0.9;
+      for = "10m";
+      summary = "{{ $labels.id }} uses {{ humanizePercentage $values.A.Value }} of its ramLimit.";
+    })
+    (rule {
+      uid = "unit-failed";
+      title = "Systemd unit failed";
+      expr = ''node_systemd_unit_state{state="failed"}'';
+      op = "gt";
+      limit = 0;
+      summary = "{{ $labels.name }} failed in {{ $labels.instance }}.";
+    })
+    (rule {
+      # The Traefik bouncer asks CrowdSec for new decisions about once a
+      # minute. Without that, banned addresses get through.
+      uid = "bouncer-stale";
+      title = "CrowdSec bouncer stale";
+      expr = "sum(increase(cs_lapi_bouncer_requests_total[15m]))";
+      op = "lt";
+      limit = 1;
+      for = "0s";
+      summary = "The Traefik bouncer did not ask CrowdSec for decisions in 15 minutes.";
+    })
+  ];
 in
 {
   hlamlab.services.grafana = {
@@ -30,6 +150,12 @@ in
       # rotating it orphans encrypted secrets in Grafana's DB.
       grafana-secret-key = {
         key = "grafana/secret-key";
+        unit = "grafana.service";
+      };
+    } // lib.optionalAttrs svc.gotify.enable {
+      # Token of the Grafana app in Gotify.
+      grafana-gotify-token = {
+        key = "grafana/gotify-token";
         unit = "grafana.service";
       };
     };
@@ -138,6 +264,45 @@ in
                 options.foldersFromFilesStructure = true;
                 allowUiUpdates = false;
               }];
+            };
+
+            # Alerts go to Gotify. Grafana's webhook body has the `title` and
+            # `message` fields that Gotify reads.
+            alerting = lib.mkIf svc.gotify.enable {
+              contactPoints.settings = {
+                apiVersion = 1;
+                contactPoints = [{
+                  orgId = 1;
+                  name = "gotify";
+                  receivers = [{
+                    uid = "gotify";
+                    type = "webhook";
+                    settings = {
+                      url = "${svc.gotify.baseUrl}/message";
+                      httpMethod = "POST";
+                      authorization_scheme = "Bearer";
+                      authorization_credentials = "$__file{${svc.grafana.secrets.grafana-gotify-token.path}}";
+                      # Short text for the phone: one summary line per alert.
+                      title = ''{{ if eq .Status "firing" }}🔴{{ else }}✅{{ end }} {{ .CommonLabels.alertname }}'';
+                      message = ''{{ range .Alerts }}{{ if eq .Status "resolved" }}Resolved: {{ end }}{{ .Annotations.summary }}{{ "\n" }}{{ end }}'';
+                    };
+                  }];
+                }];
+              };
+              policies.settings = {
+                apiVersion = 1;
+                policies = [{ orgId = 1; receiver = "gotify"; group_by = [ "alertname" ]; }];
+              };
+              rules.settings = {
+                apiVersion = 1;
+                groups = [{
+                  orgId = 1;
+                  name = "hlamlab";
+                  folder = "Alerts";
+                  interval = "1m";
+                  inherit rules;
+                }];
+              };
             };
           };
         };

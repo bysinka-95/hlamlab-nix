@@ -2,6 +2,7 @@
 let
   authelia = config.hlamlab.services.authelia.enable or false;
   authelia-journal = "/var/lib/nixos-containers/authelia/var/log/journal";
+  gotify = config.hlamlab.services.gotify;
 in
 {
   # Detection: CrowdSec reads Traefik's access log (every request through the
@@ -92,9 +93,29 @@ in
           name = "default_${scope}_remediation";
           filters = [ ''Alert.Remediation == true && Alert.GetScope() == "${if scope == "ip" then "Ip" else "Range"}"'' ];
           decisions = [{ type = "ban"; duration = "4h"; }];
+          notifications = lib.optional gotify.enable "gotify";
           on_success = "break";
         })
         [ "ip" "range" ];
+
+      # Each ban as a Gotify message. A manual `cscli decisions add` skips the
+      # profiles and sends nothing. Test: `cscli notifications test gotify`.
+      # CrowdSec expands $GOTIFY_TOKEN from its environment (below).
+      notifications = lib.optional gotify.enable {
+        type = "http";
+        name = "gotify";
+        log_level = "info";
+        url = "${gotify.baseUrl}/message";
+        method = "POST";
+        headers = {
+          Content-Type = "application/json";
+          Authorization = "Bearer \${GOTIFY_TOKEN}";
+        };
+        # Scenario names, addresses and country codes hold no quotes.
+        format = ''
+          {"title": "CrowdSec", "priority": 5, "message": "{{range $a := .}}{{range .Decisions}}{{.Type}} {{.Value}} for {{.Duration}}{{with $a.Source.Cn}} ({{.}}){{end}}: {{.Scenario}}\n{{end}}{{end}}"}
+        '';
+      };
     };
   };
 
@@ -146,6 +167,19 @@ in
   };
 
   networking.firewall.interfaces."ve-prometheus".allowedTCPPorts = [ 6060 ];
+
+  sops.secrets.crowdsec-gotify-token = lib.mkIf gotify.enable {
+    key = "crowdsec/gotify-token";
+    restartUnits = [ "crowdsec.service" ];
+  };
+  sops.templates."crowdsec-gotify.env" = lib.mkIf gotify.enable {
+    content = "GOTIFY_TOKEN=${config.sops.placeholder.crowdsec-gotify-token}";
+    restartUnits = [ "crowdsec.service" ];
+  };
+  systemd.services.crowdsec.serviceConfig.EnvironmentFile =
+    lib.mkIf gotify.enable config.sops.templates."crowdsec-gotify.env".path;
+  # Straight to Traefik on this host: no public DNS lookup, no tunnel round trip.
+  networking.hosts."127.0.0.1" = lib.mkIf gotify.enable [ gotify.fqdn ];
 
   # The module links its config files with tmpfiles, so the unit itself never
   # changes and a deploy would keep running the old parsers and acquisitions.
