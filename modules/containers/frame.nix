@@ -1,4 +1,4 @@
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 let
   hostConfig = config;
   cfg = hostConfig.hlamlab.services;
@@ -269,6 +269,12 @@ in
                   ${lib.removeSuffix ".service" secret.unit}.serviceConfig.ImportCredential = [ id ];
                 })
                 svc.secrets);
+
+              # One package set for the host and all containers. By default each
+              # container evaluates its own copy of nixpkgs, which doubles the
+              # memory and time of an eval. The host's overlays and
+              # `nixpkgs.config` apply here too.
+              nixpkgs.pkgs = lib.mkDefault pkgs;
 
               networking.nameservers = svc.nameservers;
               # nspawn copies the host's resolv.conf in, and by default the
