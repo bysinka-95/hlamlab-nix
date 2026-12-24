@@ -49,16 +49,16 @@ in
         key = "authelia/grafana-oidc-digest";
         unit = "authelia-main.service";
       };
-    } // lib.optionalAttrs svc.gotify.enable {
-      authelia-gotify-oidc-digest = {
-        key = "authelia/gotify-oidc-digest";
-        unit = "authelia-main.service";
-      };
       authelia-oidc-hmac-secret = {
         key = "authelia/oidc-hmac-secret";
       };
       authelia-oidc-issuer-private-key = {
         key = "authelia/oidc-issuer-private-key";
+      };
+    } // lib.optionalAttrs svc.gotify.enable {
+      authelia-gotify-oidc-digest = {
+        key = "authelia/gotify-oidc-digest";
+        unit = "authelia-main.service";
       };
     };
 
